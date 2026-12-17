@@ -1,0 +1,640 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model & Collection Contracts
+    // ===============================================================
+    //
+    // A. Coach Sync Collections:
+    //
+    // 1. coach_invites/{coachCode}
+    //    - Document ID: coachCode (string, 1..24 chars)
+    //    - Fields (8 required & only allowed):
+    //      coachUid (string, == auth.uid, 1..128), coachName (string, <= 80),
+    //      coachEmail (string, <= 160), coachCode (string, == docId, <= 24),
+    //      gymName (string, <= 80), active (bool),
+    //      createdAtMillis (int >= 0, immutable), updatedAtMillis (int >= 0)
+    //
+    // 2. coach_email_lookup/{emailLower}
+    //    - Document ID: emailLower (string, 1..160 chars)
+    //    - Fields (7 required & only allowed):
+    //      coachUid (string, == auth.uid, 1..128), coachCode (string, 1..24),
+    //      coachName (string, <= 80), coachEmail (string, <= 160),
+    //      gymName (string, <= 80), active (bool), updatedAtMillis (int >= 0)
+    //
+    // 3. client_invites/{clientEmailLower}/pending/{coachUid}
+    //    - Fields (9 required & only allowed):
+    //      coachUid (string, == docId, 1..128), coachName (string, <= 80),
+    //      coachEmail (string, <= 160), coachCode (string, <= 24),
+    //      gymName (string, <= 80), clientEmail (string, == clientEmailLower, 1..160),
+    //      status ('pending' | 'accepted' | 'declined'),
+    //      createdAtMillis (int >= 0), respondedAtMillis (int >= 0)
+    //
+    // 4. coaches/{coachUid}/clients/{clientUid}
+    //    - Required (6): clientUid, coachUid, displayName, email, recentWorkouts, recentWeights
+    //    - Allowed (26 total): above + updatedAtMillis, linkedAtMillis, streakDays,
+    //      workoutsLast7Days, shareNutrition, shareWorkouts, shareBodyWeight,
+    //      shareCheckIns, checkInDue, todayCalories, targetCalories, todayProteinG,
+    //      targetProteinG, todayCarbsG, targetCarbsG, todayFatG, targetFatG,
+    //      latestWeightKg, lastWorkoutTitle, lastWorkoutDateIso
+    //
+    // 5. coaches/{coachUid}/clients/{clientUid}/directives/{directiveId}
+    //    - Required (9 core + respondedAtMillis on response): id, coachUid, type,
+    //      title, message, workoutPlanName, workoutExercisesCsv, status, createdAtMillis
+    //    - Allowed (15 total): above + respondedAtMillis, coachName,
+    //      dailyCalories, proteinGrams, carbsGrams, fatGrams (macro fields nullable)
+    //
+    // 6. users/{uid}, users/{uid}/microfit/{docId}, users/{uid}/coach_portal/{docId}
+    //    - Owner-only private profile, cloud state snapshot (state_v1), and portal config.
+    //    - users/{uid}/billing/{docId} (entitlements): owner get-only; list & all client writes denied (server-managed).
+    //
+    // B. Friends Collections (Least-Privilege, Zero-PII Exposure):
+    //
+    // 1. friend_codes/{friendCode}
+    //    - Fields (5 required & only allowed):
+    //      uid (string, == auth.uid, 1..128), displayName (string, <= 80),
+    //      friendCode (string, == docId, 1..24), active (bool), updatedAtMillis (int >= 0)
+    //
+    // 2. friend_email_lookup/{emailLower}
+    //    - Fields (5 required & only allowed):
+    //      uid (string, == auth.uid, 1..128), displayName (string, <= 80),
+    //      friendCode (string, 1..24), active (bool), updatedAtMillis (int >= 0)
+    //
+    // 3. friend_requests/{requestId} (deterministic ID: ${fromUid}__${toUid})
+    //    - Fields (7 required & only allowed):
+    //      fromUid (1..128), fromName (<= 80), toUid (1..128, != fromUid),
+    //      toName (<= 80), status ('pending' | 'accepted' | 'declined'),
+    //      createdAtMillis (int >= 0), updatedAtMillis (int >= 0)
+    //
+    // 4. users/{uid}/friends/{friendUid}
+    //    - Fields (4 required & only allowed):
+    //      friendUid (string, == friendUid, 1..128), displayName (string, <= 80),
+    //      connectedAtMillis (int >= 0), status ('active')
+    //
+    // 5. friend_stats/{uid}
+    //    - Allowed (16): uid, displayName, updatedAtMillis, streakDays, strengthRank,
+    //      workoutsLast7Days, lastWorkoutTitle, lastWorkoutDateIso,
+    //      shareStreakAndRank, shareWorkouts, shareNutrition, shareBodyWeight,
+    //      todayCalories, targetCalories, todayProteinG, targetProteinG
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isAuthEmail(emailLower) {
+      return isAuthenticated() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == emailLower;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function validNonNegInt(val) {
+      return val is int && val >= 0;
+    }
+
+    function validNonNegNum(val) {
+      return val is number && val >= 0;
+    }
+
+    function validOptStr(field, maxLen) {
+      return !(field in request.resource.data) ||
+        (request.resource.data[field] is string && request.resource.data[field].size() <= maxLen);
+    }
+
+    function validOptNonNegInt(field) {
+      return !(field in request.resource.data) || validNonNegInt(request.resource.data[field]);
+    }
+
+    function validOptNonNegNum(field) {
+      return !(field in request.resource.data) || validNonNegNum(request.resource.data[field]);
+    }
+
+    function validOptBool(field) {
+      return !(field in request.resource.data) || request.resource.data[field] is bool;
+    }
+
+    function validNullableNonNegNum(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == null ||
+        validNonNegNum(request.resource.data[field]);
+    }
+
+    // ===============================================================
+    // Domain Validators (Coach Sync)
+    // ===============================================================
+
+    function isValidCoachInvite(coachCode) {
+      let data = request.resource.data;
+      return validStr(coachCode, 1, 24) &&
+        hasRequiredFields([
+          'coachUid', 'coachName', 'coachEmail', 'coachCode',
+          'gymName', 'active', 'createdAtMillis', 'updatedAtMillis'
+        ]) &&
+        hasOnlyAllowedFields([
+          'coachUid', 'coachName', 'coachEmail', 'coachCode',
+          'gymName', 'active', 'createdAtMillis', 'updatedAtMillis'
+        ]) &&
+        validStr(data.coachUid, 1, 128) &&
+        data.coachUid == request.auth.uid &&
+        validStr(data.coachName, 0, 80) &&
+        validStr(data.coachEmail, 0, 160) &&
+        validStr(data.coachCode, 1, 24) &&
+        data.coachCode == coachCode &&
+        validStr(data.gymName, 0, 80) &&
+        data.active is bool &&
+        validNonNegInt(data.createdAtMillis) &&
+        validNonNegInt(data.updatedAtMillis);
+    }
+
+    function isValidCoachEmailLookup(emailLower) {
+      let data = request.resource.data;
+      return validStr(emailLower, 1, 160) &&
+        hasRequiredFields([
+          'coachUid', 'coachCode', 'coachName', 'coachEmail',
+          'gymName', 'active', 'updatedAtMillis'
+        ]) &&
+        hasOnlyAllowedFields([
+          'coachUid', 'coachCode', 'coachName', 'coachEmail',
+          'gymName', 'active', 'updatedAtMillis'
+        ]) &&
+        validStr(data.coachUid, 1, 128) &&
+        data.coachUid == request.auth.uid &&
+        validStr(data.coachCode, 1, 24) &&
+        validStr(data.coachName, 0, 80) &&
+        validStr(data.coachEmail, 0, 160) &&
+        validStr(data.gymName, 0, 80) &&
+        data.active is bool &&
+        validNonNegInt(data.updatedAtMillis);
+    }
+
+    function isValidClientInvite(coachUid, clientEmailLower) {
+      let data = request.resource.data;
+      return validStr(coachUid, 1, 128) &&
+        validStr(clientEmailLower, 1, 160) &&
+        hasRequiredFields([
+          'coachUid', 'coachName', 'coachEmail', 'coachCode', 'gymName',
+          'clientEmail', 'status', 'createdAtMillis', 'respondedAtMillis'
+        ]) &&
+        hasOnlyAllowedFields([
+          'coachUid', 'coachName', 'coachEmail', 'coachCode', 'gymName',
+          'clientEmail', 'status', 'createdAtMillis', 'respondedAtMillis'
+        ]) &&
+        validStr(data.coachUid, 1, 128) &&
+        data.coachUid == coachUid &&
+        validStr(data.coachName, 0, 80) &&
+        validStr(data.coachEmail, 0, 160) &&
+        validStr(data.coachCode, 0, 24) &&
+        validStr(data.gymName, 0, 80) &&
+        validStr(data.clientEmail, 1, 160) &&
+        data.clientEmail == clientEmailLower &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        validNonNegInt(data.createdAtMillis) &&
+        validNonNegInt(data.respondedAtMillis);
+    }
+
+    function isValidClientTelemetry(coachUid, clientUid) {
+      let data = request.resource.data;
+      return validStr(coachUid, 1, 128) &&
+        validStr(clientUid, 1, 128) &&
+        hasRequiredFields([
+          'clientUid', 'coachUid', 'displayName', 'email',
+          'recentWorkouts', 'recentWeights'
+        ]) &&
+        hasOnlyAllowedFields([
+          'clientUid', 'coachUid', 'displayName', 'email',
+          'recentWorkouts', 'recentWeights', 'updatedAtMillis', 'linkedAtMillis',
+          'streakDays', 'workoutsLast7Days', 'shareNutrition', 'shareWorkouts',
+          'shareBodyWeight', 'shareCheckIns', 'checkInDue', 'todayCalories',
+          'targetCalories', 'todayProteinG', 'targetProteinG', 'todayCarbsG',
+          'targetCarbsG', 'todayFatG', 'targetFatG', 'latestWeightKg',
+          'lastWorkoutTitle', 'lastWorkoutDateIso'
+        ]) &&
+        validStr(data.clientUid, 1, 128) &&
+        data.clientUid == clientUid &&
+        validStr(data.coachUid, 1, 128) &&
+        data.coachUid == coachUid &&
+        validStr(data.displayName, 0, 80) &&
+        validStr(data.email, 0, 160) &&
+        data.recentWorkouts is list &&
+        data.recentWorkouts.size() <= 30 &&
+        data.recentWeights is list &&
+        data.recentWeights.size() <= 30 &&
+        validOptNonNegInt('updatedAtMillis') &&
+        validOptNonNegInt('linkedAtMillis') &&
+        validOptNonNegInt('streakDays') &&
+        validOptNonNegInt('workoutsLast7Days') &&
+        validOptBool('shareNutrition') &&
+        validOptBool('shareWorkouts') &&
+        validOptBool('shareBodyWeight') &&
+        validOptBool('shareCheckIns') &&
+        validOptBool('checkInDue') &&
+        validOptNonNegNum('todayCalories') &&
+        validOptNonNegNum('targetCalories') &&
+        validOptNonNegNum('todayProteinG') &&
+        validOptNonNegNum('targetProteinG') &&
+        validOptNonNegNum('todayCarbsG') &&
+        validOptNonNegNum('targetCarbsG') &&
+        validOptNonNegNum('todayFatG') &&
+        validOptNonNegNum('targetFatG') &&
+        validOptNonNegNum('latestWeightKg') &&
+        validOptStr('lastWorkoutTitle', 120) &&
+        validOptStr('lastWorkoutDateIso', 40);
+    }
+
+    function isValidDirective(coachUid, directiveId) {
+      let data = request.resource.data;
+      return validStr(coachUid, 1, 128) &&
+        validStr(directiveId, 1, 128) &&
+        hasRequiredFields([
+          'id', 'coachUid', 'type', 'title', 'message',
+          'workoutPlanName', 'workoutExercisesCsv', 'status', 'createdAtMillis'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id', 'coachUid', 'coachName', 'type', 'title', 'message',
+          'dailyCalories', 'proteinGrams', 'carbsGrams', 'fatGrams',
+          'workoutPlanName', 'workoutExercisesCsv', 'status',
+          'createdAtMillis', 'respondedAtMillis'
+        ]) &&
+        validStr(data.id, 1, 128) &&
+        data.id == directiveId &&
+        validStr(data.coachUid, 1, 128) &&
+        data.coachUid == coachUid &&
+        validOptStr('coachName', 80) &&
+        data.type in ['macro_targets', 'workout_plan', 'coach_note'] &&
+        validStr(data.title, 0, 120) &&
+        validStr(data.message, 0, 1000) &&
+        validNullableNonNegNum('dailyCalories') &&
+        validNullableNonNegNum('proteinGrams') &&
+        validNullableNonNegNum('carbsGrams') &&
+        validNullableNonNegNum('fatGrams') &&
+        validStr(data.workoutPlanName, 0, 80) &&
+        validStr(data.workoutExercisesCsv, 0, 1000) &&
+        data.status in ['pending', 'applied', 'dismissed'] &&
+        validNonNegInt(data.createdAtMillis) &&
+        validOptNonNegInt('respondedAtMillis');
+    }
+
+    // ===============================================================
+    // Domain Validators (Friends)
+    // ===============================================================
+
+    function isValidFriendCode(friendCode) {
+      let data = request.resource.data;
+      return validStr(friendCode, 1, 24) &&
+        hasRequiredFields(['uid', 'displayName', 'friendCode', 'active', 'updatedAtMillis']) &&
+        hasOnlyAllowedFields(['uid', 'displayName', 'friendCode', 'active', 'updatedAtMillis']) &&
+        validStr(data.uid, 1, 128) &&
+        data.uid == request.auth.uid &&
+        validStr(data.displayName, 0, 80) &&
+        validStr(data.friendCode, 1, 24) &&
+        data.friendCode == friendCode &&
+        data.active is bool &&
+        validNonNegInt(data.updatedAtMillis);
+    }
+
+    function isValidFriendEmailLookup(emailLower) {
+      let data = request.resource.data;
+      return validStr(emailLower, 1, 160) &&
+        hasRequiredFields(['uid', 'displayName', 'friendCode', 'active', 'updatedAtMillis']) &&
+        hasOnlyAllowedFields(['uid', 'displayName', 'friendCode', 'active', 'updatedAtMillis']) &&
+        validStr(data.uid, 1, 128) &&
+        data.uid == request.auth.uid &&
+        validStr(data.displayName, 0, 80) &&
+        validStr(data.friendCode, 1, 24) &&
+        data.active is bool &&
+        validNonNegInt(data.updatedAtMillis);
+    }
+
+    function isValidFriendRequest(requestId) {
+      let data = request.resource.data;
+      return validStr(requestId, 3, 260) &&
+        hasRequiredFields([
+          'fromUid', 'fromName', 'toUid', 'toName',
+          'status', 'createdAtMillis', 'updatedAtMillis'
+        ]) &&
+        hasOnlyAllowedFields([
+          'fromUid', 'fromName', 'toUid', 'toName',
+          'status', 'createdAtMillis', 'updatedAtMillis'
+        ]) &&
+        validStr(data.fromUid, 1, 128) &&
+        validStr(data.fromName, 0, 80) &&
+        validStr(data.toUid, 1, 128) &&
+        validStr(data.toName, 0, 80) &&
+        data.fromUid != data.toUid &&
+        requestId == data.fromUid + '__' + data.toUid &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        validNonNegInt(data.createdAtMillis) &&
+        validNonNegInt(data.updatedAtMillis);
+    }
+
+    function isAcceptedFriendRequestAfter(reqId) {
+      return existsAfter(/databases/$(database)/documents/friend_requests/$(reqId)) &&
+        getAfter(/databases/$(database)/documents/friend_requests/$(reqId)).data.status == 'accepted';
+    }
+
+    function hasAcceptedFriendRequestBetween(uidA, uidB) {
+      return isAcceptedFriendRequestAfter(uidA + '__' + uidB) ||
+        isAcceptedFriendRequestAfter(uidB + '__' + uidA);
+    }
+
+    function isValidFriendEdge(uid, friendUid) {
+      let data = request.resource.data;
+      return validStr(uid, 1, 128) &&
+        validStr(friendUid, 1, 128) &&
+        uid != friendUid &&
+        hasRequiredFields(['friendUid', 'displayName', 'connectedAtMillis', 'status']) &&
+        hasOnlyAllowedFields(['friendUid', 'displayName', 'connectedAtMillis', 'status']) &&
+        validStr(data.friendUid, 1, 128) &&
+        data.friendUid == friendUid &&
+        validStr(data.displayName, 0, 80) &&
+        validNonNegInt(data.connectedAtMillis) &&
+        data.status == 'active';
+    }
+
+    function isValidFriendStats(uid) {
+      let data = request.resource.data;
+      return validStr(uid, 1, 128) &&
+        hasRequiredFields(['uid', 'displayName', 'updatedAtMillis']) &&
+        hasOnlyAllowedFields([
+          'uid', 'displayName', 'updatedAtMillis', 'streakDays', 'strengthRank',
+          'workoutsLast7Days', 'lastWorkoutTitle', 'lastWorkoutDateIso',
+          'shareStreakAndRank', 'shareWorkouts', 'shareNutrition', 'shareBodyWeight',
+          'todayCalories', 'targetCalories', 'todayProteinG', 'targetProteinG'
+        ]) &&
+        validStr(data.uid, 1, 128) &&
+        data.uid == uid &&
+        validStr(data.displayName, 0, 80) &&
+        validNonNegInt(data.updatedAtMillis) &&
+        validOptNonNegInt('streakDays') &&
+        validOptStr('strengthRank', 48) &&
+        validOptNonNegInt('workoutsLast7Days') &&
+        validOptStr('lastWorkoutTitle', 80) &&
+        validOptStr('lastWorkoutDateIso', 24) &&
+        validOptBool('shareStreakAndRank') &&
+        validOptBool('shareWorkouts') &&
+        validOptBool('shareNutrition') &&
+        validOptBool('shareBodyWeight') &&
+        validOptNonNegNum('todayCalories') &&
+        validOptNonNegNum('targetCalories') &&
+        validOptNonNegNum('todayProteinG') &&
+        validOptNonNegNum('targetProteinG');
+    }
+
+    // ===============================================================
+    // A. Coach Sync Rules
+    // ===============================================================
+
+    // 1. Coach invite lookup by code (single-doc get only; listing denied)
+    match /coach_invites/{coachCode} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated() && isValidCoachInvite(coachCode);
+      allow update: if isAuthenticated() &&
+        resource.data.coachUid == request.auth.uid &&
+        areImmutableFieldsUnchanged(['coachUid', 'coachCode']) &&
+        (
+          !('createdAtMillis' in resource.data) ||
+          resource.data.createdAtMillis == 0 ||
+          request.resource.data.createdAtMillis == resource.data.createdAtMillis
+        ) &&
+        isValidCoachInvite(coachCode);
+      allow delete: if isAuthenticated() && resource.data.coachUid == request.auth.uid;
+    }
+
+    // 2. Coach lookup by lowercased email (single-doc get only; owner email verified via token)
+    match /coach_email_lookup/{emailLower} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthEmail(emailLower) && isValidCoachEmailLookup(emailLower);
+      allow update: if isAuthEmail(emailLower) &&
+        resource.data.coachUid == request.auth.uid &&
+        areImmutableFieldsUnchanged(['coachUid']) &&
+        isValidCoachEmailLookup(emailLower);
+      allow delete: if isAuthenticated() && resource.data.coachUid == request.auth.uid;
+    }
+
+    // 3. Coach-to-client email invites
+    match /client_invites/{clientEmailLower}/pending/{coachUid} {
+      allow read, delete: if isAuthenticated() &&
+        (request.auth.uid == coachUid || isAuthEmail(clientEmailLower));
+
+      allow create: if isAuthenticated() &&
+        request.auth.uid == coachUid &&
+        request.resource.data.status == 'pending' &&
+        isValidClientInvite(coachUid, clientEmailLower);
+
+      allow update: if isAuthenticated() &&
+        resource.data.status == 'pending' &&
+        isValidClientInvite(coachUid, clientEmailLower) &&
+        (
+          (
+            request.auth.uid == coachUid &&
+            request.resource.data.status == 'pending' &&
+            areImmutableFieldsUnchanged(['coachUid', 'clientEmail', 'createdAtMillis'])
+          ) ||
+          (
+            isAuthEmail(clientEmailLower) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAtMillis']) &&
+            request.resource.data.status in ['accepted', 'declined']
+          )
+        );
+    }
+
+    // 4. Athlete telemetry shared with linked coach (athlete-written, both read/delete)
+    match /coaches/{coachUid}/clients/{clientUid} {
+      allow read, delete: if isAuthenticated() &&
+        (request.auth.uid == coachUid || request.auth.uid == clientUid);
+
+      allow create: if isAuthenticated() &&
+        request.auth.uid == clientUid &&
+        isValidClientTelemetry(coachUid, clientUid);
+
+      allow update: if isAuthenticated() &&
+        request.auth.uid == clientUid &&
+        areImmutableFieldsUnchanged(['clientUid', 'coachUid']) &&
+        isValidClientTelemetry(coachUid, clientUid);
+
+      // 5. Coach directives for a connected athlete
+      match /directives/{directiveId} {
+        allow read, delete: if isAuthenticated() &&
+          (request.auth.uid == coachUid || request.auth.uid == clientUid);
+
+        allow create: if isAuthenticated() &&
+          request.auth.uid == coachUid &&
+          exists(/databases/$(database)/documents/coaches/$(coachUid)/clients/$(clientUid)) &&
+          request.resource.data.status == 'pending' &&
+          isValidDirective(coachUid, directiveId);
+
+        allow update: if isAuthenticated() &&
+          resource.data.status == 'pending' &&
+          isValidDirective(coachUid, directiveId) &&
+          (
+            (
+              request.auth.uid == coachUid &&
+              request.resource.data.status == 'pending' &&
+              areImmutableFieldsUnchanged(['id', 'coachUid', 'createdAtMillis'])
+            ) ||
+            (
+              request.auth.uid == clientUid &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAtMillis']) &&
+              request.resource.data.status in ['applied', 'dismissed'] &&
+              request.resource.data.respondedAtMillis is int &&
+              request.resource.data.respondedAtMillis >= 0
+            )
+          );
+      }
+    }
+
+    // 6. Owner-only user profile, cloud snapshot, and coach portal config
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+
+      match /microfit/{docId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /coach_portal/{docId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      // Server-managed billing & AI quota entitlements (owner single-doc get only; zero client writes)
+      match /billing/{docId} {
+        allow get: if isOwner(uid);
+        allow list: if false;
+        allow create, update, delete: if false;
+      }
+
+      // B4. Accepted mutual friend edges (read/delete by either party; create requires accepted request)
+      match /friends/{friendUid} {
+        allow read: if isAuthenticated() &&
+          (request.auth.uid == uid || request.auth.uid == friendUid);
+
+        allow create: if isAuthenticated() &&
+          (request.auth.uid == uid || request.auth.uid == friendUid) &&
+          hasAcceptedFriendRequestBetween(uid, friendUid) &&
+          isValidFriendEdge(uid, friendUid);
+
+        allow update: if isAuthenticated() &&
+          (
+            request.auth.uid == uid ||
+            (request.auth.uid == friendUid && hasAcceptedFriendRequestBetween(uid, friendUid))
+          ) &&
+          areImmutableFieldsUnchanged(['friendUid', 'connectedAtMillis']) &&
+          isValidFriendEdge(uid, friendUid);
+
+        allow delete: if isAuthenticated() &&
+          (request.auth.uid == uid || request.auth.uid == friendUid);
+      }
+    }
+
+    // ===============================================================
+    // B. Friends Rules (Least-Privilege, Zero-PII)
+    // ===============================================================
+
+    // 1. Friend invite lookup by code (single-doc get only; listing denied; no PII)
+    match /friend_codes/{friendCode} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated() && isValidFriendCode(friendCode);
+      allow update: if isAuthenticated() &&
+        resource.data.uid == request.auth.uid &&
+        areImmutableFieldsUnchanged(['uid', 'friendCode']) &&
+        isValidFriendCode(friendCode);
+      allow delete: if isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    // 2. Friend lookup by lowercased email (single-doc get only; owner email verified via token; no PII)
+    match /friend_email_lookup/{emailLower} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthEmail(emailLower) && isValidFriendEmailLookup(emailLower);
+      allow update: if isAuthEmail(emailLower) &&
+        resource.data.uid == request.auth.uid &&
+        areImmutableFieldsUnchanged(['uid']) &&
+        isValidFriendEmailLookup(emailLower);
+      allow delete: if isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    // 3. Friend requests (deterministic ID: ${fromUid}__${toUid})
+    match /friend_requests/{requestId} {
+      allow read: if isAuthenticated() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      allow create: if isAuthenticated() &&
+        request.resource.data.fromUid == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        isValidFriendRequest(requestId);
+
+      allow update: if isAuthenticated() &&
+        resource.data.status == 'pending' &&
+        isValidFriendRequest(requestId) &&
+        (
+          (
+            resource.data.toUid == request.auth.uid &&
+            request.resource.data.status in ['accepted', 'declined'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAtMillis'])
+          ) ||
+          (
+            resource.data.fromUid == request.auth.uid &&
+            request.resource.data.status == 'pending' &&
+            areImmutableFieldsUnchanged(['fromUid', 'toUid', 'createdAtMillis'])
+          )
+        );
+
+      allow delete: if isAuthenticated() &&
+        (
+          resource.data.toUid == request.auth.uid ||
+          (resource.data.fromUid == request.auth.uid && resource.data.status == 'pending')
+        );
+    }
+
+    // 5. Opted-in friend stats summary (single-doc get by owner or accepted friend; list denied)
+    match /friend_stats/{uid} {
+      allow get: if isAuthenticated() &&
+        (
+          request.auth.uid == uid ||
+          exists(/databases/$(database)/documents/users/$(uid)/friends/$(request.auth.uid))
+        );
+      allow list: if false;
+      allow create: if isOwner(uid) && isValidFriendStats(uid);
+      allow update: if isOwner(uid) &&
+        areImmutableFieldsUnchanged(['uid']) &&
+        isValidFriendStats(uid);
+      allow delete: if isOwner(uid);
+    }
+
+    // ===============================================================
+    // Default Deny-All Fallback
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

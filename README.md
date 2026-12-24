@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://microfitness.uk/"><img src="https://img.shields.io/badge/Website-microfitness.uk-C5E063?style=flat-square&amp;labelColor=0A1005" alt="MicroFitness Website" /></a>
   <a href="https://microfitness.uk/coach/"><img src="https://img.shields.io/badge/Portal-Coach%20%26%20Athlete-069375?style=flat-square" alt="Coach &amp; Athlete Portal" /></a>
-  <a href="https://testflight.apple.com/join/JkQnjBHA"><img src="https://img.shields.io/badge/iOS%20%26%20watchOS-TestFlight%20Beta-0D96F6?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="iOS &amp; watchOS TestFlight Beta" /></a>
+  <a href="https://microfitness.uk/testing"><img src="https://img.shields.io/badge/Channels-Nightly%20%C2%B7%20Canary%20%C2%B7%20Stable-0D96F6?style=flat-square" alt="Testing Channels: Nightly, Canary &amp; Stable" /></a>
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Android%20%26%20Wear%20OS-Latest%20Release-0A1005?style=flat-square&amp;logo=android&amp;logoColor=C5E063" alt="Latest Signed Release" /></a>
   <a href="https://microfitness.uk/accessibility"><img src="https://img.shields.io/badge/Accessibility-microfitness.uk-134E4A?style=flat-square" alt="Accessibility Statement" /></a>
   <a href="https://microfitness.uk/privacy.html"><img src="https://img.shields.io/badge/Privacy-UK%20GDPR-1F2937?style=flat-square" alt="UK GDPR Privacy Policy" /></a>
@@ -29,11 +29,18 @@
 
 ---
 
-## Download &amp; Get Started
+## Download &amp; Testing Channels (`Nightly · Canary · Stable`)
+
+Full testing hub: [microfitness.uk/testing](https://microfitness.uk/testing)
+
+| Channel | Android | iOS |
+| :--- | :--- | :--- |
+| **Nightly — Internal** | [Join on Google Play](https://play.google.com/apps/internaltest/4701040451758902014) | Email `Contact@microfitness.uk` to request access |
+| **Canary — Preview** | [Web Opt-in](https://play.google.com/apps/testing/com.microfitness.app) · [Google Play](https://play.google.com/store/apps/details?id=com.microfitness.app) | [Join TestFlight](https://testflight.apple.com/join/JkQnjBHA) |
+| **Stable** | *When published on Play Store* | *When released on App Store* |
 
 - **Website &amp; Download Hub:** [microfitness.uk](https://microfitness.uk/)
 - **Signed Android &amp; Wear OS Releases:** [Releases → Latest](../../releases/latest) (`arm64-v8a`, `Universal APK`, `Wear OS APK` &amp; Play Store `.aab`)
-- **iOS &amp; watchOS Public Beta:** [Join TestFlight](https://testflight.apple.com/join/JkQnjBHA)
 - **Coach &amp; Athlete Web Portal:** [microfitness.uk/coach](https://microfitness.uk/coach/)
 - **Community Discord:** [Join the MicroStudio Discord](https://discord.com/invite/PNSbDc7G)
 

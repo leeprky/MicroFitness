@@ -1,49 +1,70 @@
-<h1 align="center">MicroFitness (MicroFit) — Public Releases &amp; Transparency Hub</h1>
+<h1 align="center">MicroFitness - Macro &amp; Gym Tracker</h1>
 
 <p align="center">
-  <strong>Signed Releases, Update Manifest, Security &amp; Privacy Transparency by <a href="https://microstudio.uk">MicroStudio</a></strong>
+  <strong>Your body adapts, your plan should too.</strong><br />
+  Adaptive UK macros, fast offline workouts, a 100% free Food Quality Checker &amp; Coaching across iOS, watchOS, Android, Wear OS &amp; Web.
 </p>
 
 <p align="center">
-  <a href="https://microfitness.microstudio.uk/"><img src="https://img.shields.io/badge/Website-microfitness.microstudio.uk-5CD9BE?style=flat-square" alt="MicroFitness Website" /></a>
-  <a href="https://microfitness.microstudio.uk/coach/"><img src="https://img.shields.io/badge/Portal-User%2C%20Friends%20%26%20Coach-069375?style=flat-square" alt="MicroFitness Portal" /></a>
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Releases-Latest-062A22?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Latest Releases" /></a>
-  <a href="https://microfitness.microstudio.uk/privacy.html"><img src="https://img.shields.io/badge/Privacy--First-UK%20GDPR-134E4A?style=flat-square" alt="UK GDPR Compliant" /></a>
+  <a href="https://microfitness.uk/"><img src="https://img.shields.io/badge/Website-microfitness.uk-C5E063?style=flat-square&amp;labelColor=0A1005" alt="MicroFitness Website" /></a>
+  <a href="https://microfitness.uk/coach/"><img src="https://img.shields.io/badge/Portal-Coach%20%26%20Athlete-069375?style=flat-square" alt="Coach &amp; Athlete Portal" /></a>
+  <a href="https://testflight.apple.com/join/JkQnjBHA"><img src="https://img.shields.io/badge/iOS%20%26%20watchOS-TestFlight%20Beta-0D96F6?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="iOS &amp; watchOS TestFlight Beta" /></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Android%20%26%20Wear%20OS-Latest%20Release-0A1005?style=flat-square&amp;logo=android&amp;logoColor=C5E063" alt="Latest Signed Release" /></a>
+  <a href="https://microfitness.uk/accessibility"><img src="https://img.shields.io/badge/Accessibility-microfitness.uk-134E4A?style=flat-square" alt="Accessibility Statement" /></a>
+  <a href="https://microfitness.uk/privacy.html"><img src="https://img.shields.io/badge/Privacy-UK%20GDPR-1F2937?style=flat-square" alt="UK GDPR Privacy Policy" /></a>
 </p>
 
-This public repository is the official **distribution, update manifest, and security transparency hub** for **MicroFitness (MicroFit)** by **MicroStudio**. Application source code is maintained privately; this repository publishes:
+---
 
-- **Signed Android &amp; Wear OS Releases** (Universal APK, ABI-split APKs, Play Store `.aab`, and Wear OS APK) under [**Releases**](../../releases)
-- **Automated Update Manifest** (`version.json`) attached to the latest release
-- **Security Policy &amp; Responsible Disclosure:** [`SECURITY.md`](SECURITY.md)
-- **Privacy &amp; Data-Flow Audit:** [`TRANSPARENCY.md`](TRANSPARENCY.md)
-- **Live Firestore Security Rules (Read-Only Audit Copy):** [`firestore.rules`](firestore.rules)
+## Six Core Pillars
+
+| Pillar | What It Includes |
+| :--- | :--- |
+| **Workout Tracking** | Offline-first gym sessions, RIR set logging, rest timers, Body Graph heatmaps, progressive overload &amp; Iron → Grandmaster strength ranks (divisions `V` → `I`). |
+| **Macro Tracking** | Adaptive expenditure (TDEE), continuous check-ins, net carbs for UK food labels, salt display (`sodium × 2.5`), custom recipes &amp; supplement-aware planning. |
+| **Food Quality Checker** | **100% free** 0–100 offline &amp; online score with UK FSA sugar traffic lights, NOVA classification &amp; EFSA additive breakdowns. |
+| **All-In-One** | Unified tracking across **iPhone**, **Apple Watch**, **Android**, **Wear OS**, home-screen widgets &amp; the **Web Coach Portal**. |
+| **Private &amp; "Free"** | Encrypted local-first storage, zero ads inside active workouts or food logging, and core tracking + Food Quality Checker free forever. Optional **Volt+** unlocks unlimited quotas &amp; convenience tools. |
+| **Coaching** | Free **Coach &amp; Athlete Portal** with QR / code pairing, granular per-metric privacy switches &amp; optional **Coach+** tools. |
 
 ---
 
-## Official Links
+## Download &amp; Get Started
 
-- **Studio:** [MicroStudio (`microstudio.uk`)](https://microstudio.uk)
-- **MicroFitness Website:** [https://microfitness.microstudio.uk/](https://microfitness.microstudio.uk/)
-- **User, Friends &amp; Coach Web Portal:** [https://microfitness.microstudio.uk/coach/](https://microfitness.microstudio.uk/coach/)
-- **Privacy Policy (UK GDPR / DPA 2018 / PECR):** [https://microfitness.microstudio.uk/privacy.html](https://microfitness.microstudio.uk/privacy.html)
-- **Terms of Use &amp; MHRA General Wellness Notice:** [https://microfitness.microstudio.uk/terms.html](https://microfitness.microstudio.uk/terms.html)
-- **Support:** [support@microstudio.uk](mailto:support@microstudio.uk) · **Privacy:** [privacy@microstudio.uk](mailto:privacy@microstudio.uk)
+- **Website &amp; Download Hub:** [microfitness.uk](https://microfitness.uk/)
+- **Signed Android &amp; Wear OS Releases:** [Releases → Latest](../../releases/latest) (`arm64-v8a`, `Universal APK`, `Wear OS APK` &amp; Play Store `.aab`)
+- **iOS &amp; watchOS Public Beta:** [Join TestFlight](https://testflight.apple.com/join/JkQnjBHA)
+- **Coach &amp; Athlete Web Portal:** [microfitness.uk/coach](https://microfitness.uk/coach/)
+- **Community Discord:** [Join the MicroStudio Discord](https://discord.com/invite/PNSbDc7G)
 
 ---
 
-## Signing Certificate Verification (Android)
+## Accessibility &amp; Inclusive Design
 
-Official signed Android releases from MicroStudio are signed with our production RSA-2048 key:
+MicroFitness is built with **VoiceOver**, **Voice Control**, **Larger Text (Dynamic Type)**, **TalkBack**, **Select to Speak**, **Voice Access**, **Switch Access**, **OLED Dark Interface**, **Sufficient Contrast**, **Differentiate Without Colour Alone**, and **Reduced Motion** (including a manual **Animated Aurora Glow** toggle).
 
-- **DN:** `CN=MicroFit, O=MicroFit, L=London, C=GB`
-- **SHA-256:** `A6:37:0A:06:C5:3D:DB:0A:ED:18:C0:A5:40:34:0A:76:69:E2:74:32:EE:AB:79:99:45:E3:93:F4:21:F3:61:43`
+Read the full statement at [microfitness.uk/accessibility](https://microfitness.uk/accessibility).
 
-Verify any downloaded APK locally with:
-```bash
-apksigner verify --print-certs Universal-APK.apk
-```
+---
+
+## Privacy, Legal &amp; Attributions
+
+- **Privacy Policy (UK GDPR / DPA 2018 / PECR / ICO Children's Code):** [microfitness.uk/privacy.html](https://microfitness.uk/privacy.html)
+- **Terms of Use:** [microfitness.uk/terms.html](https://microfitness.uk/terms.html)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
+- **Support &amp; Privacy Contact:** [support@microstudio.uk](mailto:support@microstudio.uk) · [privacy@microfitness.uk](mailto:privacy@microfitness.uk)
+- **UK CoFID:** Generic British staple foods are sourced locally from the UK Composition of Foods Integrated Dataset (CoFID) under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+- **Open Food Facts:** Branded barcode and nutrition records are sourced from [Open Food Facts UK](https://world.openfoodfacts.org/terms-of-use) (`ODbL 1.0` / `DbCL 1.0`; contents &amp; images `CC BY-SA 3.0`).
+- **General Wellness Notice:** MicroFitness is designed strictly for general fitness, nutrition, and personal record-keeping. It is **not a medical device** under the **UK Medical Devices Regulations 2002** (MHRA) and does not diagnose, treat, cure, or prevent any medical condition.
+
+---
+
+## Licence
+
+**Proprietary — All Rights Reserved**
+
+All designs, branding, documentation, and compiled binaries are proprietary and protected by copyright law. Official packages are provided strictly for personal, non-commercial fitness and nutrition tracking under [`LICENSE`](LICENSE).
 
 <p align="center">
-  <strong>Copyright &copy; 2026 MicroStudio. All Rights Reserved.</strong>
+  <strong>Copyright &copy; 2026 MicroStudiosUK Limited (trading as <a href="https://microstudio.uk">MicroStudio</a>). All Rights Reserved.</strong>
 </p>

@@ -33,22 +33,27 @@ service cloud.firestore {
     //      createdAtMillis (int >= 0), respondedAtMillis (int >= 0)
     //
     // 4. coaches/{coachUid}/clients/{clientUid}
-    //    - Required (6): clientUid, coachUid, displayName, email, recentWorkouts, recentWeights
-    //    - Allowed (26 total): above + updatedAtMillis, linkedAtMillis, streakDays,
-    //      workoutsLast7Days, shareNutrition, shareWorkouts, shareBodyWeight,
-    //      shareCheckIns, checkInDue, todayCalories, targetCalories, todayProteinG,
+    //    - Required (10): clientUid, coachUid, displayName, email, recentWorkouts,
+    //      recentWeights, shareNutrition, shareWorkouts, shareBodyWeight, shareCheckIns
+    //    - Allowed (27 total): above + consentChange (UUID on link, previous 4-bool flags
+    //      on privacy edit), updatedAtMillis, linkedAtMillis, streakDays,
+    //      workoutsLast7Days, checkInDue, todayCalories, targetCalories, todayProteinG,
     //      targetProteinG, todayCarbsG, targetCarbsG, todayFatG, targetFatG,
     //      latestWeightKg, lastWorkoutTitle, lastWorkoutDateIso
     //
     // 5. coaches/{coachUid}/clients/{clientUid}/directives/{directiveId}
     //    - Required (9 core + respondedAtMillis on response): id, coachUid, type,
     //      title, message, workoutPlanName, workoutExercisesCsv, status, createdAtMillis
-    //    - Allowed (15 total): above + respondedAtMillis, coachName,
-    //      dailyCalories, proteinGrams, carbsGrams, fatGrams (macro fields nullable)
+    //    - Allowed (17 total): above + respondedAtMillis, coachName,
+    //      dailyCalories, proteinGrams, carbsGrams, fatGrams (macro fields nullable),
+    //      clientReply (<= 500), repliedAtMillis (int >= 0)
     //
-    // 6. users/{uid}, users/{uid}/microfit/{docId}, users/{uid}/coach_portal/{docId}
-    //    - Owner-only private profile, cloud state snapshot (state_v1), and portal config.
-    //    - users/{uid}/billing/{docId} (entitlements): owner get-only; list & all client writes denied (server-managed).
+    // 6. users/{uid}, users/{uid}/microfit/{docId}, users/{uid}/sync_chunks/{chunkId}, users/{uid}/coach_portal/{docId}
+    //    - Owner-only private profile, cloud state snapshot (state_v1), monthly sync chunks (YYYY_MM, < 900 KB), and portal config
+    //      (coach_portal: client may change only gymName, sentInviteEmails (<= 200), updatedAtMillis, platform;
+    //      tier/maxClients are server-synced from billing and immutable to clients).
+    //    - users/{uid}/billing/{docId} & users/{uid}/ai_quota/{docId}: owner get-only; list & all client writes denied (server-managed).
+    //    - activation_codes/{codeHash} & billing_customers/{bindingId}: server Admin SDK only (all client reads & writes denied).
     //
     // B. Friends Collections (Least-Privilege, Zero-PII Exposure):
     //
@@ -74,10 +79,19 @@ service cloud.firestore {
     //      connectedAtMillis (int >= 0), status ('active')
     //
     // 5. friend_stats/{uid}
-    //    - Allowed (16): uid, displayName, updatedAtMillis, streakDays, strengthRank,
+    //    - Allowed (17): uid, displayName, updatedAtMillis, streakDays, strengthRank,
     //      workoutsLast7Days, lastWorkoutTitle, lastWorkoutDateIso,
     //      shareStreakAndRank, shareWorkouts, shareNutrition, shareBodyWeight,
-    //      todayCalories, targetCalories, todayProteinG, targetProteinG
+    //      todayCalories, targetCalories, todayProteinG, targetProteinG, sharingRevision
+    //
+    // C. Unique Custom Usernames:
+    //
+    // 1. usernames/{handle} (handle matches ^[a-z0-9_]{3,20}$)
+    //    - Fields (3 required, 4 allowed — optional displayName):
+    //      uid (string, == auth.uid, 1..128), username (string, == handle),
+    //      updatedAtMillis (int >= 0), displayName (optional string, <= 80)
+    //    - Single-doc get allowed for availability checks; authenticated list
+    //      capped at limit <= 20 for discovery & prefix typeahead search (zero PII).
     //
     // ===============================================================
 
@@ -93,9 +107,13 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == uid;
     }
 
+    // Email-keyed access (client_invites, coach/friend email lookups) requires a VERIFIED email
+    // claim so an unverified email/password sign-up cannot squat another person's address.
+    // Google, Apple and email-link tokens carry email_verified=true; password users verify first.
     function isAuthEmail(emailLower) {
       return isAuthenticated() &&
         request.auth.token.email != null &&
+        request.auth.token.email_verified == true &&
         request.auth.token.email.lower() == emailLower;
     }
 
@@ -219,22 +237,94 @@ service cloud.firestore {
         validNonNegInt(data.respondedAtMillis);
     }
 
+    // Only explicit links send a fresh UUID. Privacy edits compare the prior
+    // flags; routine publishers never write consentChange or change the link.
+    function isValidUuid(val) {
+      return validStr(val, 36, 36) &&
+        val.matches('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+    }
+
+    function isValidConsentFlagList(val) {
+      return val is list &&
+        val.size() == 4 &&
+        val[0] is bool &&
+        val[1] is bool &&
+        val[2] is bool &&
+        val[3] is bool;
+    }
+
+    function isValidOptConsentChange() {
+      return !('consentChange' in request.resource.data) ||
+        isValidUuid(request.resource.data.consentChange) ||
+        isValidConsentFlagList(request.resource.data.consentChange);
+    }
+
+    function isExplicitLink() {
+      let change = request.resource.data.get('consentChange', '');
+      let linkedAt = request.resource.data.get('linkedAtMillis', 0);
+      return isValidUuid(change) && linkedAt is int && linkedAt > 0;
+    }
+
+    function validConsentUpdate() {
+      let old = resource.data;
+      let change = request.resource.data.get('consentChange', null);
+      return change == old.get('consentChange', null)
+        ? areImmutableFieldsUnchanged([
+            'linkedAtMillis', 'shareNutrition', 'shareWorkouts',
+            'shareBodyWeight', 'shareCheckIns'
+          ])
+        : isExplicitLink() || (
+            areImmutableFieldsUnchanged(['linkedAtMillis']) &&
+            change == [
+              old.get('shareNutrition', true),
+              old.get('shareWorkouts', true),
+              old.get('shareBodyWeight', true),
+              old.get('shareCheckIns', true)
+            ]
+          );
+    }
+
+    function respectsSharing(d) {
+      return (d.shareNutrition || (
+          d.get('todayCalories', 0) == 0 && d.get('targetCalories', 0) == 0 &&
+          d.get('todayProteinG', 0) == 0 && d.get('targetProteinG', 0) == 0 &&
+          d.get('todayCarbsG', 0) == 0 && d.get('targetCarbsG', 0) == 0 &&
+          d.get('todayFatG', 0) == 0 && d.get('targetFatG', 0) == 0)) &&
+        (d.shareWorkouts || (d.recentWorkouts.size() == 0 &&
+          d.get('workoutsLast7Days', 0) == 0 &&
+          d.get('lastWorkoutTitle', '') == '' &&
+          d.get('lastWorkoutDateIso', '') == '')) &&
+        (d.shareBodyWeight || (d.recentWeights.size() == 0 && d.get('latestWeightKg', 0) == 0)) &&
+        (d.shareCheckIns || d.get('checkInDue', false) == false) &&
+        (d.shareWorkouts || d.shareNutrition || d.get('streakDays', 0) == 0);
+    }
+
+    function isCoachStarter(coachUid) {
+      let billing = /databases/$(database)/documents/users/$(coachUid)/billing/entitlements;
+      let config = /databases/$(database)/documents/users/$(coachUid)/coach_portal/config;
+      // The portal can fall back to the server-synced config when billing is absent.
+      return exists(billing)
+        ? get(billing).data.get('tier', '') == 'coach_starter'
+        : exists(config) && get(config).data.get('tier', '') == 'coach_starter';
+    }
+
     function isValidClientTelemetry(coachUid, clientUid) {
       let data = request.resource.data;
       return validStr(coachUid, 1, 128) &&
         validStr(clientUid, 1, 128) &&
         hasRequiredFields([
           'clientUid', 'coachUid', 'displayName', 'email',
-          'recentWorkouts', 'recentWeights'
+          'recentWorkouts', 'recentWeights',
+          'shareNutrition', 'shareWorkouts', 'shareBodyWeight', 'shareCheckIns'
         ]) &&
         hasOnlyAllowedFields([
           'clientUid', 'coachUid', 'displayName', 'email',
           'recentWorkouts', 'recentWeights', 'updatedAtMillis', 'linkedAtMillis',
-          'streakDays', 'workoutsLast7Days', 'shareNutrition', 'shareWorkouts',
-          'shareBodyWeight', 'shareCheckIns', 'checkInDue', 'todayCalories',
-          'targetCalories', 'todayProteinG', 'targetProteinG', 'todayCarbsG',
-          'targetCarbsG', 'todayFatG', 'targetFatG', 'latestWeightKg',
-          'lastWorkoutTitle', 'lastWorkoutDateIso'
+          'consentChange', 'streakDays', 'workoutsLast7Days', 'shareNutrition',
+          'shareWorkouts', 'shareBodyWeight', 'shareCheckIns', 'checkInDue',
+          'todayCalories', 'targetCalories', 'todayProteinG', 'targetProteinG',
+          'todayCarbsG', 'targetCarbsG', 'todayFatG', 'targetFatG',
+          'latestWeightKg', 'lastWorkoutTitle', 'lastWorkoutDateIso'
         ]) &&
         validStr(data.clientUid, 1, 128) &&
         data.clientUid == clientUid &&
@@ -248,12 +338,13 @@ service cloud.firestore {
         data.recentWeights.size() <= 30 &&
         validOptNonNegInt('updatedAtMillis') &&
         validOptNonNegInt('linkedAtMillis') &&
+        isValidOptConsentChange() &&
         validOptNonNegInt('streakDays') &&
         validOptNonNegInt('workoutsLast7Days') &&
-        validOptBool('shareNutrition') &&
-        validOptBool('shareWorkouts') &&
-        validOptBool('shareBodyWeight') &&
-        validOptBool('shareCheckIns') &&
+        data.shareNutrition is bool &&
+        data.shareWorkouts is bool &&
+        data.shareBodyWeight is bool &&
+        data.shareCheckIns is bool &&
         validOptBool('checkInDue') &&
         validOptNonNegNum('todayCalories') &&
         validOptNonNegNum('targetCalories') &&
@@ -265,7 +356,8 @@ service cloud.firestore {
         validOptNonNegNum('targetFatG') &&
         validOptNonNegNum('latestWeightKg') &&
         validOptStr('lastWorkoutTitle', 120) &&
-        validOptStr('lastWorkoutDateIso', 40);
+        validOptStr('lastWorkoutDateIso', 40) &&
+        respectsSharing(data);
     }
 
     function isValidDirective(coachUid, directiveId) {
@@ -280,7 +372,8 @@ service cloud.firestore {
           'id', 'coachUid', 'coachName', 'type', 'title', 'message',
           'dailyCalories', 'proteinGrams', 'carbsGrams', 'fatGrams',
           'workoutPlanName', 'workoutExercisesCsv', 'status',
-          'createdAtMillis', 'respondedAtMillis'
+          'createdAtMillis', 'respondedAtMillis',
+          'clientReply', 'repliedAtMillis'
         ]) &&
         validStr(data.id, 1, 128) &&
         data.id == directiveId &&
@@ -298,7 +391,9 @@ service cloud.firestore {
         validStr(data.workoutExercisesCsv, 0, 1000) &&
         data.status in ['pending', 'applied', 'dismissed'] &&
         validNonNegInt(data.createdAtMillis) &&
-        validOptNonNegInt('respondedAtMillis');
+        validOptNonNegInt('respondedAtMillis') &&
+        validOptStr('clientReply', 500) &&
+        validOptNonNegInt('repliedAtMillis');
     }
 
     // ===============================================================
@@ -378,6 +473,39 @@ service cloud.firestore {
         data.status == 'active';
     }
 
+    function friendSharingFlags(data) {
+      return [
+        data.get('shareStreakAndRank', true),
+        data.get('shareWorkouts', true),
+        data.get('shareNutrition', false),
+        data.get('shareBodyWeight', false)
+      ];
+    }
+
+    function friendStatsRespectSharing(data) {
+      return (data.get('shareStreakAndRank', true) ||
+          (data.get('streakDays', 0) == 0 && data.get('strengthRank', '') == '')) &&
+        (data.get('shareWorkouts', true) ||
+          (data.get('workoutsLast7Days', 0) == 0 &&
+           data.get('lastWorkoutTitle', '') == '' &&
+           data.get('lastWorkoutDateIso', '') == '')) &&
+        (data.get('shareNutrition', false) ||
+          (data.get('todayCalories', 0) == 0 &&
+           data.get('targetCalories', 0) == 0 &&
+           data.get('todayProteinG', 0) == 0 &&
+           data.get('targetProteinG', 0) == 0));
+    }
+
+    // An explicit settings write changes the revision. Legacy replacements cannot
+    // reset it, and routine telemetry must preserve the effective account flags.
+    function preservesFriendSharing() {
+      let before = resource.data.get('sharingRevision', '');
+      let after = request.resource.data.get('sharingRevision', '');
+      return (after != '' && after != before) ||
+        (after == before &&
+          friendSharingFlags(request.resource.data) == friendSharingFlags(resource.data));
+    }
+
     function isValidFriendStats(uid) {
       let data = request.resource.data;
       return validStr(uid, 1, 128) &&
@@ -386,7 +514,8 @@ service cloud.firestore {
           'uid', 'displayName', 'updatedAtMillis', 'streakDays', 'strengthRank',
           'workoutsLast7Days', 'lastWorkoutTitle', 'lastWorkoutDateIso',
           'shareStreakAndRank', 'shareWorkouts', 'shareNutrition', 'shareBodyWeight',
-          'todayCalories', 'targetCalories', 'todayProteinG', 'targetProteinG'
+          'todayCalories', 'targetCalories', 'todayProteinG', 'targetProteinG',
+          'sharingRevision'
         ]) &&
         validStr(data.uid, 1, 128) &&
         data.uid == uid &&
@@ -404,7 +533,81 @@ service cloud.firestore {
         validOptNonNegNum('todayCalories') &&
         validOptNonNegNum('targetCalories') &&
         validOptNonNegNum('todayProteinG') &&
-        validOptNonNegNum('targetProteinG');
+        validOptNonNegNum('targetProteinG') &&
+        (!('sharingRevision' in data) || isValidUuid(data.sharingRevision)) &&
+        friendStatsRespectSharing(data);
+    }
+
+    // ===============================================================
+    // Domain Validators (Unique Custom Usernames)
+    // ===============================================================
+
+    function isValidUsernameHandle(handle) {
+      return handle is string && handle.matches('^[a-z0-9_]{3,20}$');
+    }
+
+    function isValidUsernameDoc(handle) {
+      let data = request.resource.data;
+      return isValidUsernameHandle(handle) &&
+        hasRequiredFields(['uid', 'username', 'updatedAtMillis']) &&
+        hasOnlyAllowedFields(['uid', 'username', 'updatedAtMillis', 'displayName']) &&
+        validStr(data.uid, 1, 128) &&
+        data.uid == request.auth.uid &&
+        data.username == handle &&
+        validNonNegInt(data.updatedAtMillis) &&
+        validOptStr('displayName', 80);
+    }
+
+    // ===============================================================
+    // Domain Validators (Coach Portal Config — client-editable subset)
+    // ===============================================================
+
+    function isValidCoachPortalConfigClientFields() {
+      let data = request.resource.data;
+      return (!('gymName' in data) || validStr(data.gymName, 0, 80)) &&
+        (!('sentInviteEmails' in data) ||
+          (data.sentInviteEmails is list && data.sentInviteEmails.size() <= 200)) &&
+        validOptNonNegInt('updatedAtMillis') &&
+        validOptStr('platform', 24);
+    }
+
+    function isValidCoachPortalConfigCreate() {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'gymName', 'sentInviteEmails', 'updatedAtMillis', 'platform', 'tier', 'maxClients'
+        ]) &&
+        isValidCoachPortalConfigClientFields() &&
+        // Clients may only seed the free (non-paid) defaults; paid tiers are server-synced.
+        (!('tier' in data) || data.tier in ['volt_free', 'coach_free', 'free']) &&
+        (!('maxClients' in data) || (data.maxClients is int && data.maxClients >= 0 && data.maxClients <= 10));
+    }
+
+    // ===============================================================
+    // Domain Validators (Monthly Cloud Sync Chunks — < 900 KB Cap)
+    // ===============================================================
+
+    function isValidSyncChunkId(chunkId) {
+      return chunkId is string &&
+        chunkId.matches('^([0-9]{4}_(0[1-9]|1[0-2])(_[a-z0-9_]{1,24})?|core(_v[0-9]+)?)$');
+    }
+
+    function isValidSyncChunkDoc(chunkId) {
+      let data = request.resource.data;
+      return isValidSyncChunkId(chunkId) &&
+        hasRequiredFields(['payloadJson', 'updatedAtMillis']) &&
+        hasOnlyAllowedFields([
+          'chunkId', 'payloadJson', 'updatedAtMillis', 'schemaVersion',
+          'platform', 'itemCount', 'compression', 'checksumSha256'
+        ]) &&
+        (!('chunkId' in data) || data.chunkId == chunkId) &&
+        validStr(data.payloadJson, 2, 850000) &&
+        data.payloadJson.toUtf8().size() < 900000 &&
+        validNonNegInt(data.updatedAtMillis) &&
+        validOptNonNegInt('schemaVersion') &&
+        validOptStr('platform', 24) &&
+        validOptNonNegInt('itemCount') &&
+        validOptStr('compression', 24) &&
+        validOptStr('checksumSha256', 64);
     }
 
     // ===============================================================
@@ -474,11 +677,14 @@ service cloud.firestore {
 
       allow create: if isAuthenticated() &&
         request.auth.uid == clientUid &&
-        isValidClientTelemetry(coachUid, clientUid);
+        isExplicitLink() &&
+        isValidClientTelemetry(coachUid, clientUid) &&
+        !isCoachStarter(coachUid);
 
       allow update: if isAuthenticated() &&
         request.auth.uid == clientUid &&
         areImmutableFieldsUnchanged(['clientUid', 'coachUid']) &&
+        validConsentUpdate() &&
         isValidClientTelemetry(coachUid, clientUid);
 
       // 5. Coach directives for a connected athlete
@@ -493,20 +699,28 @@ service cloud.firestore {
           isValidDirective(coachUid, directiveId);
 
         allow update: if isAuthenticated() &&
-          resource.data.status == 'pending' &&
           isValidDirective(coachUid, directiveId) &&
           (
             (
               request.auth.uid == coachUid &&
+              resource.data.status == 'pending' &&
               request.resource.data.status == 'pending' &&
               areImmutableFieldsUnchanged(['id', 'coachUid', 'createdAtMillis'])
             ) ||
             (
               request.auth.uid == clientUid &&
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAtMillis']) &&
-              request.resource.data.status in ['applied', 'dismissed'] &&
-              request.resource.data.respondedAtMillis is int &&
-              request.resource.data.respondedAtMillis >= 0
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'respondedAtMillis', 'clientReply', 'repliedAtMillis'
+              ]) &&
+              (
+                request.resource.data.status == resource.data.status ||
+                (
+                  resource.data.status == 'pending' &&
+                  request.resource.data.status in ['applied', 'dismissed'] &&
+                  request.resource.data.respondedAtMillis is int &&
+                  request.resource.data.respondedAtMillis >= 0
+                )
+              )
             )
           );
       }
@@ -520,12 +734,36 @@ service cloud.firestore {
         allow read, write: if isOwner(uid);
       }
 
+      // Monthly cloud sync chunks (e.g. 2026_12) keeping each doc well under Firestore's 1 MiB ceiling
+      match /sync_chunks/{chunkId} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidSyncChunkDoc(chunkId);
+        allow update: if isOwner(uid) &&
+          areImmutableFieldsUnchanged(['chunkId']) &&
+          isValidSyncChunkDoc(chunkId);
+      }
+
+      // Coach portal config. `tier` & `maxClients` are server-synced by billing (Admin SDK)
+      // and are never client-writable, so a coach cannot self-grant a paid Coach tier/seats.
       match /coach_portal/{docId} {
-        allow read, write: if isOwner(uid);
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidCoachPortalConfigCreate();
+        allow update: if isOwner(uid) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'gymName', 'sentInviteEmails', 'updatedAtMillis', 'platform'
+          ]) &&
+          isValidCoachPortalConfigClientFields();
       }
 
       // Server-managed billing & AI quota entitlements (owner single-doc get only; zero client writes)
       match /billing/{docId} {
+        allow get: if isOwner(uid);
+        allow list: if false;
+        allow create, update, delete: if false;
+      }
+
+      // Server-managed AI quota buckets (owner single-doc get only; zero client writes)
+      match /ai_quota/{docId} {
         allow get: if isOwner(uid);
         allow list: if false;
         allow create, update, delete: if false;
@@ -611,7 +849,7 @@ service cloud.firestore {
       allow delete: if isAuthenticated() &&
         (
           resource.data.toUid == request.auth.uid ||
-          (resource.data.fromUid == request.auth.uid && resource.data.status == 'pending')
+          (resource.data.fromUid == request.auth.uid && resource.data.status in ['pending', 'accepted'])
         );
     }
 
@@ -620,14 +858,52 @@ service cloud.firestore {
       allow get: if isAuthenticated() &&
         (
           request.auth.uid == uid ||
-          exists(/databases/$(database)/documents/users/$(uid)/friends/$(request.auth.uid))
+          (
+            exists(/databases/$(database)/documents/users/$(uid)/friends/$(request.auth.uid)) &&
+            (resource == null || friendStatsRespectSharing(resource.data))
+          )
         );
       allow list: if false;
-      allow create: if isOwner(uid) && isValidFriendStats(uid);
+      allow create: if isOwner(uid) &&
+        isValidFriendStats(uid) &&
+        (
+          'sharingRevision' in request.resource.data ||
+          friendSharingFlags(request.resource.data) == [true, true, false, false]
+        );
       allow update: if isOwner(uid) &&
         areImmutableFieldsUnchanged(['uid']) &&
-        isValidFriendStats(uid);
+        isValidFriendStats(uid) &&
+        preservesFriendSharing();
       allow delete: if isOwner(uid);
+    }
+
+    // ===============================================================
+    // C. Unique Custom Usernames (Discovery-Safe, Zero-PII, Owner-Safe)
+    // ===============================================================
+
+    match /usernames/{handle} {
+      allow get: if isValidUsernameHandle(handle);
+      allow list: if isAuthenticated() && request.query.limit <= 20;
+      allow create: if isAuthenticated() && isValidUsernameDoc(handle);
+      allow update: if isAuthenticated() &&
+        resource.data.uid == request.auth.uid &&
+        areImmutableFieldsUnchanged(['uid', 'username']) &&
+        isValidUsernameDoc(handle);
+      allow delete: if isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    // ===============================================================
+    // D. Server-Managed Billing & Cross-Platform Activation Codes
+    // ===============================================================
+
+    // SHA-256 hashed MFV-XXXX-XXXX activation codes — Admin SDK only (zero client reads/writes)
+    match /activation_codes/{codeHash} {
+      allow read, write: if false;
+    }
+
+    // External store/payment customer-to-UID bindings — Admin SDK only (zero client reads/writes)
+    match /billing_customers/{bindingId} {
+      allow read, write: if false;
     }
 
     // ===============================================================
